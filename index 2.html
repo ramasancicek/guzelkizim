@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Kalp — @diamondart.dev</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      color: #f3e8ef;
+      font-family: Consolas, "JetBrains Mono", "Courier New", monospace;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #stage.dragging { cursor: grabbing; }
+
+    .typewriter {
+      position: fixed;
+      left: 50%;
+      bottom: max(84px, calc(env(safe-area-inset-bottom) + 68px));
+      transform: translateX(-50%);
+      width: min(92vw, 620px);
+      max-height: min(46vh, 380px);
+      overflow-y: auto;
+      text-align: center;
+      pointer-events: none;
+      z-index: 12;
+      opacity: 0;
+      transition: opacity 0.45s ease;
+      color: #ffb6df;
+      text-shadow: 0 0 14px rgba(255, 120, 200, 0.45), 0 2px 10px rgba(0, 0, 0, 0.95);
+      white-space: pre-line;
+      line-height: 1.46;
+      font-size: clamp(11.5px, 2.7vw, 15px);
+      letter-spacing: 0.02em;
+      padding: 6px 12px;
+    }
+    .typewriter.visible { opacity: 1; }
+    .cursor {
+      display: inline-block;
+      width: 0.55ch;
+      animation: blink 0.85s steps(1) infinite;
+    }
+    @keyframes blink { 50% { opacity: 0; } }
+
+    .bar {
+      position: fixed;
+      bottom: max(14px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: rgba(16, 12, 18, 0.86);
+      border: 1px solid rgba(255, 170, 225, 0.28);
+      backdrop-filter: blur(10px);
+      z-index: 20;
+      white-space: nowrap;
+    }
+    button {
+      background: transparent;
+      color: #f5e6f0;
+      border: 1px solid rgba(255, 170, 225, 0.35);
+      border-radius: 999px;
+      padding: 7px 16px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button.active {
+      background: rgba(255, 120, 200, 0.26);
+      border-color: #ff78c8;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div class="typewriter" id="typewriter">
+    <span id="typed-text"></span><span class="cursor" id="typed-cursor">|</span>
+  </div>
+
+  <div class="bar">
+    <button id="btn-start" class="active" type="button">Başlat</button>
+    <button id="btn-stop" type="button">Durdur</button>
+    <button id="btn-heart-only" type="button">Sadece kalp</button>
+  </div>
+
+  <script>
+    const PHRASES = [
+      "Leyla",
+      "Ramazan",
+      "Gizem",
+      "Güzelim",
+      "Seni Çok Seviyorum"
+    ];
+
+    const NOTE_LINES = [
+      "Güzel Kızıma, Gülüm’e… ❤️",
+      "",
+      "Hayatım, son zamanlarda sana yeterince ilgi göstermediğimi ve kendini ihmal edilmiş hissettiğini biliyorum. İnan bana, seni böyle hissettirmek en son isteyeceğim şey. Belki sevgimi her zaman olması gerektiği gibi gösteremiyorum ama bu, seni daha az sevdiğim anlamına asla gelmiyor.",
+      "",
+      "Sen benim için çok özelsin. Gülüşün, sesin, varlığın ve hayatımda oluşun benim için tarifsiz bir güzellik. Bazen yoğunluğuma, düşüncelerime dalıp sana göstermem gereken ilgiyi eksik bırakabiliyorum. Bunun için özür dilerim güzel kızım.",
+      "",
+      "İstemem ki bir an bile kendini sevgimden uzak hissedesin. Sen benim kalbimde çok güzel bir yere sahipsin ve orası hiç değişmeyecek. Seni sadece sözlerimle değil, davranışlarımla da mutlu etmek, sevgimi her gün hissettirmek istiyorum.",
+      "",
+      "Seni çok seviyorum gülüm. İyi ki hayatımdasın, iyi ki benim güzel kızımsın. ❤️"
+    ].join("\n");
+
+    const INTRO_SECONDS = 3.0;
+    const LOOP_SECONDS = 12.0;
+    const FRONT_LINGER = 0.25;
+    const GATHER_END = 0.66;
+    const FLIGHT = 0.40;
+    const SCATTER_RADIUS = [1.9, 2.7];
+    const SWIRL = 1.7;
+    const HEART_WIDTH = 0.98;
+    const THICKNESS = 0.24;
+    const CAMERA_DISTANCE = 4.5;
+    const MIN_SQUASH = 0.55;
+    const TAU = Math.PI * 2;
+
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const typewriterEl = document.getElementById("typewriter");
+    const typedTextEl = document.getElementById("typed-text");
+    const typedCursorEl = document.getElementById("typed-cursor");
+    const btnStart = document.getElementById("btn-start");
+    const btnStop = document.getElementById("btn-stop");
+    const btnHeartOnly = document.getElementById("btn-heart-only");
+
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const smoothstep = (lo, hi, x) => {
+      const t = clamp((x - lo) / (hi - lo), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const easeOut = x => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return () => {
+        a |= 0; a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    const skyStars = (() => {
+      const rng = mulberry32(9001);
+      return Array.from({ length: 180 }, (_, i) => {
+        const layer = i % 3;
+        return {
+          x: rng(),
+          y: rng(),
+          r: layer === 0 ? 0.7 + rng() * 0.7 : layer === 1 ? 1.1 + rng() * 1.1 : 1.7 + rng() * 1.3,
+          alpha: layer === 0 ? 0.25 + rng() * 0.35 : layer === 1 ? 0.45 + rng() * 0.4 : 0.7 + rng() * 0.3,
+          speed: 0.7 + rng() * 2.2,
+          phase: rng() * TAU,
+          driftX: (rng() - 0.5) * 0.003,
+          driftY: (rng() - 0.5) * 0.0025,
+          cross: layer === 2 && rng() < 0.35
+        };
+      });
+    })();
+
+    function heartOutline(samples = 480) {
+      const pts = [];
+      let maxX = 1e-6, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < samples; i++) {
+        const t = (TAU * i) / samples;
+        const s = Math.sin(t);
+        const x = s * s * s;
+        const y = (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16;
+        pts.push([x, y]);
+        if (Math.abs(x) > maxX) maxX = Math.abs(x);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const midY = 0.5 * (maxY + minY);
+      return pts.map(([x, y]) => [x / maxX, (y - midY) / maxX]);
+    }
+
+    function edgeDist(outline, x, y) {
+      let best = Infinity;
+      for (let i = 0; i < outline.length; i += 4) {
+        const dx = x - outline[i][0];
+        const dy = y - outline[i][1];
+        const d2 = dx * dx + dy * dy;
+        if (d2 < best) best = d2;
+      }
+      return Math.sqrt(best);
+    }
+
+    function heartDepth(outline, x, y) {
+      return THICKNESS * Math.sqrt(clamp(edgeDist(outline, x, y) / 0.55, 0, 1));
+    }
+
+    function rowSegments(outline, y, margin = 0.02) {
+      const xs = [];
+      const n = outline.length;
+      for (let i = 0; i < n; i++) {
+        const [x0, y0] = outline[i];
+        const [x1, y1] = outline[(i + 1) % n];
+        if ((y0 - y) * (y1 - y) < 0) {
+          xs.push(x0 + ((y - y0) / (y1 - y0)) * (x1 - x0));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      const segs = [];
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const lo = xs[k] + margin;
+        const hi = xs[k + 1] - margin;
+        if (hi > lo) segs.push([lo, hi]);
+      }
+      return segs;
+    }
+
+    function buildHeart() {
+      const rng = mulberry32(14);
+      const outline = heartOutline(480);
+      ctx.font = "100px sans-serif";
+      const widths = PHRASES.map(p => Math.max(0.35, ctx.measureText(p).width / 100));
+      const items = [];
+      const top = Math.max(...outline.map(p => p[1]));
+      const bottom = Math.min(...outline.map(p => p[1]));
+      const stepY = 0.112;
+
+      for (let layer = 0; layer < 2; layer++) {
+        let y = top - stepY * (0.75 + layer * 0.5);
+        const sink = 0.98 - 0.05 * layer;
+        const lFactor = Math.pow(0.45, layer);
+
+        while (y > bottom + stepY * 0.5) {
+          const swell = CAMERA_DISTANCE / (CAMERA_DISTANCE - heartDepth(outline, 0, y));
+          for (const [lo, hi] of rowSegments(outline, y, 0.02)) {
+            const room = hi - lo;
+            const chosen = [];
+            let used = 0, prev = -1;
+            while (true) {
+              const fits = [];
+              for (let i = 0; i < widths.length; i++) {
+                if (i === prev && widths.length > 1) continue;
+                const w = widths[i] * stepY * swell;
+                if (used + w <= room) fits.push(i);
+              }
+              if (!fits.length) break;
+              const pick = fits[Math.floor(rng() * fits.length)];
+              chosen.push(pick);
+              used += widths[pick] * stepY * swell;
+              prev = pick;
+            }
+            if (chosen.length) {
+              const spare = (room - used) / (chosen.length + 1);
+              let x = lo + spare;
+              for (const pIdx of chosen) {
+                const w = widths[pIdx] * stepY * swell;
+                const cx = x + w * 0.5;
+                const d = heartDepth(outline, cx, y) * sink;
+                const start = rng() * (GATHER_END - FLIGHT);
+                const angle = Math.atan2(d, cx);
+                const rad = Math.hypot(cx, d);
+                const sRad = SCATTER_RADIUS[0] + rng() * (SCATTER_RADIUS[1] - SCATTER_RADIUS[0]);
+                const sAng = angle + SWIRL + (rng() * 1.2 - 0.6);
+                const sY = y * 1.5 + (rng() * 2.2 - 1.1);
+
+                items.push({
+                  phrase: pIdx, x: cx, y, z: d, nz: 1, light: lFactor, start,
+                  cylR: rad, cylA: angle, cylY: y, scR: sRad, scA: sAng, scY: sY
+                });
+                items.push({
+                  phrase: pIdx, x: -cx, y, z: -d, nz: -1, light: lFactor, start,
+                  cylR: rad, cylA: Math.atan2(-d, -cx), cylY: y,
+                  scR: sRad, scA: Math.atan2(-d, -cx) + SWIRL + (rng() * 1.2 - 0.6), scY: sY
+                });
+                x += w + spare;
+              }
+            }
+          }
+          y -= stepY * swell;
+        }
+      }
+
+      const stars = Array.from({ length: 110 }, () => {
+        const p = outline[Math.floor(rng() * outline.length)];
+        const sp = 1.05 + rng() * 0.35;
+        return {
+          x: p[0] * sp * (rng() < 0.5 ? -1 : 1),
+          y: p[1] * sp,
+          z: rng() * 1.4 - 0.7,
+          phase: rng() * TAU,
+          rate: 1 + Math.floor(rng() * 5),
+          arrival: 0.45 + rng() * 0.47
+        };
+      });
+
+      return { items, stars };
+    }
+
+    const HEART = buildHeart();
+
+    const state = {
+      running: true,
+      heartOnly: false,
+      seconds: 0,
+      last: performance.now(),
+      width: 1,
+      height: 1,
+      dpr: 1,
+      manualYaw: null,
+      yawVel: 0,
+      zoom: 1,
+      dragging: false,
+      lastX: 0,
+      pinchDist: 0,
+      noteStartSec: null,
+      shrinkEase: 0
+    };
+
+    function resize() {
+      state.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      state.width = Math.max(1, window.innerWidth);
+      state.height = Math.max(1, window.innerHeight);
+      canvas.width = Math.floor(state.width * state.dpr);
+      canvas.height = Math.floor(state.height * state.dpr);
+      ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function syncButtons() {
+      btnStart.classList.toggle("active", state.running && !state.heartOnly);
+      btnStop.classList.toggle("active", !state.running && !state.heartOnly);
+      btnHeartOnly.classList.toggle("active", state.heartOnly);
+    }
+
+    btnStart.onclick = () => {
+      state.heartOnly = false;
+      if (!state.running && state.seconds >= INTRO_SECONDS + LOOP_SECONDS) {
+        state.seconds = 0;
+        state.noteStartSec = null;
+        state.shrinkEase = 0;
+      }
+      state.running = true;
+      state.last = performance.now();
+      syncButtons();
+    };
+
+    btnStop.onclick = () => {
+      state.heartOnly = false;
+      state.running = false;
+      syncButtons();
+    };
+
+    btnHeartOnly.onclick = () => {
+      state.heartOnly = true;
+      state.running = true;
+      state.last = performance.now();
+      state.shrinkEase = 0;
+      typewriterEl.classList.remove("visible");
+      typedTextEl.textContent = "";
+      syncButtons();
+    };
+
+    canvas.addEventListener("pointerdown", e => {
+      state.dragging = true;
+      state.lastX = e.clientX;
+      state.yawVel = 0;
+      if (state.manualYaw === null) {
+        const loopFrac = (((state.seconds - INTRO_SECONDS) / LOOP_SECONDS) % 1 + 1) % 1;
+        const phase = TAU * loopFrac;
+        state.manualYaw = (phase - FRONT_LINGER * Math.sin(phase)) * 0.5;
+      }
+      canvas.classList.add("dragging");
+    });
+
+    window.addEventListener("pointermove", e => {
+      if (!state.dragging) return;
+      const dx = e.clientX - state.lastX;
+      state.lastX = e.clientX;
+      const delta = dx * 0.0085;
+      state.manualYaw += delta;
+      state.yawVel = delta * 30;
+    });
+
+    window.addEventListener("pointerup", () => {
+      state.dragging = false;
+      canvas.classList.remove("dragging");
+    });
+
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      state.zoom = clamp(state.zoom * (e.deltaY > 0 ? 0.92 : 1.08), 0.55, 2.2);
+    }, { passive: false });
+
+    canvas.addEventListener("touchstart", e => {
+      if (e.touches.length === 2) {
+        state.pinchDist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+      }
+    }, { passive: true });
+
+    canvas.addEventListener("touchmove", e => {
+      if (e.touches.length === 2 && state.pinchDist > 0) {
+        const d = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        state.zoom = clamp(state.zoom * (d / state.pinchDist), 0.55, 2.2);
+        state.pinchDist = d;
+      }
+    }, { passive: true });
+
+    canvas.addEventListener("dblclick", () => {
+      state.manualYaw = null;
+      state.yawVel = 0;
+      state.zoom = 1;
+    });
+
+    function updateTypewriter(sec, heartComplete, dt) {
+      if (state.heartOnly || !heartComplete) {
+        state.shrinkEase = Math.max(0, state.shrinkEase - dt * 3.5);
+        typewriterEl.classList.remove("visible");
+        typedTextEl.textContent = "";
+        return;
+      }
+      if (state.noteStartSec === null) state.noteStartSec = sec;
+      typewriterEl.classList.add("visible");
+      const elapsed = Math.max(0, sec - state.noteStartSec);
+      const count = Math.min(NOTE_LINES.length, Math.floor(elapsed * 28));
+      const progress = clamp(count / Math.max(1, NOTE_LINES.length * 0.45), 0, 1);
+      const targetShrink = smoothstep(0, 1, progress);
+      state.shrinkEase += (targetShrink - state.shrinkEase) * Math.min(1, dt * 5.5);
+
+      typedTextEl.textContent = NOTE_LINES.slice(0, count);
+      typedCursorEl.style.opacity = count >= NOTE_LINES.length ? "0.35" : "1";
+      typewriterEl.scrollTop = typewriterEl.scrollHeight;
+    }
+
+    function render(now) {
+      const dt = Math.min(0.05, Math.max(0, (now - state.last) / 1000));
+      state.last = now;
+      if (state.running) state.seconds += dt;
+
+      if (!state.dragging && state.manualYaw !== null && Math.abs(state.yawVel) > 0.0005) {
+        state.manualYaw += state.yawVel * dt;
+        state.yawVel *= Math.pow(0.04, dt);
+      }
+
+      const w = state.width, h = state.height;
+      const sec = state.seconds;
+      const t = sec / INTRO_SECONDS;
+      const loopFrac = (((sec - INTRO_SECONDS) / LOOP_SECONDS) % 1 + 1) % 1;
+      const phase = TAU * loopFrac;
+      const autoYaw = (phase - FRONT_LINGER * Math.sin(phase)) * 0.5;
+      const yaw = state.manualYaw !== null ? state.manualYaw : autoYaw;
+
+      const done = smoothstep(0, GATHER_END, t);
+      const heartComplete = t >= 1 && done >= 0.99;
+      updateTypewriter(sec, heartComplete, dt);
+
+      const lightGain = 1.25 * (0.55 + 0.45 * done);
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+
+      for (const s of skyStars) {
+        const sx = (((s.x + sec * s.driftX) % 1) + 1) % 1 * w;
+        const sy = (((s.y + sec * s.driftY) % 1) + 1) % 1 * h;
+        const twinkle = 0.45 + 0.55 * Math.sin(sec * s.speed + s.phase);
+        const a = clamp(s.alpha * twinkle, 0.08, 1);
+        ctx.fillStyle = `rgba(255,236,248,${a.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, s.r, 0, TAU);
+        ctx.fill();
+        if (s.cross && twinkle > 0.72) {
+          const arm = s.r * 3 * twinkle;
+          ctx.strokeStyle = `rgba(255,215,242,${(a * 0.55).toFixed(2)})`;
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(sx - arm, sy); ctx.lineTo(sx + arm, sy);
+          ctx.moveTo(sx, sy - arm); ctx.lineTo(sx, sy + arm);
+          ctx.stroke();
+        }
+      }
+
+      const cYaw = Math.cos(yaw), sYaw = Math.sin(yaw);
+      const isPortrait = h > w;
+      const shrinkScale = 1 - 0.34 * state.shrinkEase;
+      const baseCenterY = isPortrait ? 0.42 : 0.45;
+      const liftedCenterY = isPortrait ? 0.22 : 0.27;
+      const cy = h * (baseCenterY + (liftedCenterY - baseCenterY) * state.shrinkEase);
+      const cx = w * 0.5;
+
+      const unit = (HEART_WIDTH * Math.min(w * (isPortrait ? 1.05 : 1.15), h * (isPortrait ? 0.50 : 0.58)) * state.zoom * shrinkScale) / 2;
+      const focal = unit * CAMERA_DISTANCE;
+
+      const projected = [];
+      for (let i = 0; i < HEART.items.length; i++) {
+        const it = HEART.items[i];
+        let px, py, pz, grow;
+        if (t >= 1) {
+          px = it.x; py = it.y; pz = it.z; grow = 1;
+        } else {
+          grow = easeOut((t - it.start) / FLIGHT);
+          const r = it.scR + (it.cylR - it.scR) * grow;
+          const a = it.scA + (it.cylA - it.scA) * grow;
+          py = it.scY + (it.cylY - it.scY) * grow;
+          px = r * Math.cos(a);
+          pz = r * Math.sin(a);
+        }
+
+        const rx = px * cYaw + pz * sYaw;
+        const rz = -px * sYaw + pz * cYaw;
+        const depth = Math.max(CAMERA_DISTANCE - rz, 0.6);
+        const zoom = focal / depth;
+        const sx = cx + rx * zoom;
+        const sy = cy - py * zoom;
+
+        const facing = it.nz * cYaw;
+        const front = clamp((rz + 1) * 0.5, 0, 1);
+        const backShade = 0.08 + 0.92 * smoothstep(-0.35, 0.2, facing);
+        const shade = (0.75 + 0.25 * Math.pow(front, 1.3)) * (1 + (backShade - 1) * grow);
+        const seen = t < 1 ? smoothstep(it.start - 0.12, it.start, t) : 1;
+        const val = clamp(shade * it.light * lightGain * (0.35 + 0.65 * grow) * seen, 0.12, 1);
+
+        const squash = 1 + (MIN_SQUASH + (1 - MIN_SQUASH) * Math.abs(facing) - 1) * grow;
+        const fontPx = clamp(22 * (w / 1080) * (CAMERA_DISTANCE / depth) * state.zoom * shrinkScale * (0.65 + 0.35 * grow), 7, 42);
+        projected.push({ z: rz, sx, sy, val, squash, fontPx, text: PHRASES[it.phrase] });
+      }
+
+      projected.sort((a, b) => a.z - b.z);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const p of projected) {
+        ctx.save();
+        ctx.translate(p.sx, p.sy);
+        ctx.scale(p.squash, 1);
+        ctx.font = `600 ${p.fontPx.toFixed(1)}px sans-serif`;
+        ctx.fillStyle = `rgb(${Math.round(255 * p.val)},${Math.round(170 * p.val)},${Math.round(225 * p.val)})`;
+        ctx.fillText(p.text, 0, 0);
+        ctx.restore();
+      }
+
+      for (const st of HEART.stars) {
+        if (t <= st.arrival && t < 1) continue;
+        const flash = Math.pow(0.5 + 0.5 * Math.sin(TAU * (st.rate * loopFrac + st.phase)), 6);
+        if (flash < 0.08) continue;
+        const rx = st.x * cYaw + st.z * sYaw;
+        const rz = -st.x * sYaw + st.z * cYaw;
+        const depth = Math.max(CAMERA_DISTANCE - rz, 0.6);
+        const sx = cx + rx * (focal / depth);
+        const sy = cy - st.y * (focal / depth);
+        ctx.fillStyle = `rgba(255,236,248,${(flash * 0.85).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.2 * flash * state.zoom * shrinkScale, 0, TAU);
+        ctx.fill();
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    syncButtons();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
